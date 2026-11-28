@@ -351,6 +351,68 @@ class TestMetricsIntegration(unittest.TestCase):
         self.assertIn("adjusted for stock split", row["data_notes"] or "")
         conn.close()
 
+    def test_reverse_staleness_and_special_elevated_yield_notes(self) -> None:
+        conn = _new_memory_db()
+        # 1) DXR-style: financials >2 years older than latest price omit price-based ratios
+        _insert_stock(
+            conn,
+            "OLDFIN",
+            price=10.0,
+            price_date="2026-06-30",
+            annual_overrides={"fy_end": "2015-12-31", "fy_start": "2015-01-01"},
+            ttm_overrides={"period_end": "2015-12-31", "dps_ttm": 0.25, "eps_ttm": 1.0},
+        )
+        # 2) TLF/AD/PPC-style: prior year had no dividend, latest year had a large special dividend (>12% yield)
+        _insert_stock(
+            conn,
+            "SPEC",
+            price=20.0,
+            price_date="2026-06-30",
+            annual_overrides={"fy_end": "2025-12-31", "dps_declared": 8.0, "dps_paid": None, "dividends_paid": 2_400_000_000.0},
+            ttm_overrides={"dps_ttm": 8.0},
+        )
+        conn.execute(
+            """
+            INSERT INTO financials_annual (security_id, fy_end, fy_start, revenue, net_income, eps_diluted, shares_diluted)
+            VALUES ('SPEC', '2024-12-31', '2024-01-01', 9000000000, 1000000000, 3.3, 300000000)
+            """
+        )
+        # 3) ELMES-style: steady historical DPS vs sharply fallen price (>25% yield) gets elevated yield warning
+        _insert_stock(
+            conn,
+            "LIQD",
+            sector_group="reit",
+            price=1.5,
+            price_date="2026-06-30",
+            annual_overrides={"fy_end": "2025-12-31", "dps_declared": 0.72, "dps_paid": None},
+            ttm_overrides={"dps_ttm": 0.72},
+        )
+        conn.execute(
+            """
+            INSERT INTO financials_annual (security_id, fy_end, fy_start, revenue, net_income, eps_diluted, shares_diluted, dps_declared)
+            VALUES ('LIQD', '2024-12-31', '2024-01-01', 9000000000, 1000000000, 3.3, 300000000, 0.72)
+            """
+        )
+        conn.commit()
+
+        rebuild_quarter_prices(conn)
+        rebuild_stock_metrics(conn)
+        rows = {
+            r["security_id"]: r
+            for r in conn.execute("SELECT * FROM stock_metrics").fetchall()
+        }
+
+        self.assertIsNone(rows["OLDFIN"]["ttm_yield"])
+        self.assertIsNone(rows["OLDFIN"]["pe_ratio"])
+        self.assertIn("latest financials predate", rows["OLDFIN"]["data_notes"] or "")
+
+        self.assertAlmostEqual(rows["SPEC"]["ttm_yield"], 0.40, places=4)
+        self.assertIn("Variable/special dividend", rows["SPEC"]["data_notes"] or "")
+
+        self.assertAlmostEqual(rows["LIQD"]["ttm_yield"], 0.48, places=4)
+        self.assertIn("Elevated trailing yield (>25%)", rows["LIQD"]["data_notes"] or "")
+        conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

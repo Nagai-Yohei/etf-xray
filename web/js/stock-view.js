@@ -155,6 +155,25 @@ export async function renderStockView(
     });
   });
 
+  const isLegacyOld = /\.OLD$/i.test(detail.security_id);
+  const isUnresolvedId = /^(?:CUSIP|ISIN|UNK)_/i.test(detail.security_id);
+
+  const entityStatusBadge = isLegacyOld
+    ? el("span", {
+        className: "badge badge-amber",
+        text: "Legacy Ticker",
+        title:
+          "Distinct historical issuer separated with .OLD because this ticker symbol was later reused by another company.",
+      })
+    : isUnresolvedId
+      ? el("span", {
+          className: "badge badge-slate",
+          text: "Unresolved ID",
+          title:
+            "Security identifier could not be mapped to a public ticker via OpenFIGI or SEC (typically a delisted/reorganized CUSIP, escrow, or contingent value right).",
+        })
+      : null;
+
   const sectorBadge =
     sectorGroup && SECTOR_LABELS[sectorGroup]
       ? el("span", {
@@ -171,6 +190,7 @@ export async function renderStockView(
       el("div", {}, [
         el("div", { className: "view-title-row" }, [
           el("h1", { className: "view-title", text: detail.ticker || detail.security_id }),
+          entityStatusBadge,
           sectorBadge,
           ...etfBadges,
         ]),
@@ -191,12 +211,28 @@ export async function renderStockView(
     ])
   );
 
-  // Former holding freshness banner
+  // Legacy / unresolved / former holding banners
+  if (isLegacyOld) {
+    const baseTicker = detail.security_id.replace(/\.OLD$/i, "");
+    root.appendChild(
+      el("div", {
+        className: "info-banner",
+        text: `Legacy entity (${detail.security_id}) — separated from the current holder of ticker ${baseTicker} because the symbol was reused after a merger, acquisition, or reorganization. SEC XBRL fundamentals are omitted to prevent mixing two distinct issuers.`,
+      })
+    );
+  } else if (isUnresolvedId) {
+    root.appendChild(
+      el("div", {
+        className: "info-banner",
+        text: `Unresolved security identifier (${detail.security_id}) — no active ticker mapping was returned by OpenFIGI or SEC EDGAR (typically a delisted/reorganized CUSIP, escrow stub, or contingent value right). Holdings history and implied quarter-end prices are shown without SEC XBRL fundamentals.`,
+      })
+    );
+  }
   const isFormer = !detail.current_etfs || detail.current_etfs.length === 0;
   if (isFormer && detail.last_seen) {
     const staleNote =
       m.data_notes && /predates/i.test(m.data_notes)
-        ? " Price-based ratios (Yield, P/E, P/B) are omitted because the last implied price predates the latest SEC filings."
+        ? " Price-based ratios (Yield, P/E, P/B) are omitted because the last implied price and latest SEC filings are more than 15 months apart."
         : " Price-based metrics reflect the implied price from that reporting date, not a current market value.";
     root.appendChild(
       el("div", {
@@ -209,7 +245,9 @@ export async function renderStockView(
   // 3. Summary KPI cards (8 cards)
   const ttmTag = ttm.period_end ? ` · TTM to ${ttm.period_end}` : "";
   const fyTag = latestAnn?.fy_end ? `FY${latestAnn.fy_end.slice(0, 4)} basis` : "Latest fiscal year basis";
-  const hasVarDivNote = Boolean(m.data_notes && /variable\/special|special\/one-time/i.test(m.data_notes));
+  const hasVarDivNote = Boolean(
+    m.data_notes && /variable\/special|special\/one-time|elevated trailing yield/i.test(m.data_notes)
+  );
   const kpis = [
     {
       label: "TTM Dividend Yield",

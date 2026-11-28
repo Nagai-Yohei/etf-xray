@@ -242,12 +242,12 @@ TAG_MAP_FLOW_USD: dict[str, list[tuple[str, str]]] = {
     "capex": [
         ("us-gaap", "PaymentsToAcquirePropertyPlantAndEquipment"),
         ("us-gaap", "PaymentsToAcquireProductiveAssets"),
-        ("us-gaap", "PaymentsToAcquireOtherPropertyPlantAndEquipment"),
-        ("us-gaap", "PaymentsToAcquireOtherProductiveAssets"),
         ("us-gaap", "PaymentsToAcquireOilAndGasPropertyAndEquipment"),
         ("us-gaap", "PaymentsToAcquireMachineryAndEquipment"),
-        ("us-gaap", "PaymentsForCapitalImprovements"),
         ("us-gaap", "SegmentExpenditureAdditionToLongLivedAssets"),
+        ("us-gaap", "PaymentsToAcquireOtherPropertyPlantAndEquipment"),
+        ("us-gaap", "PaymentsToAcquireOtherProductiveAssets"),
+        ("us-gaap", "PaymentsForCapitalImprovements"),
         ("ifrs-full", "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"),
     ],
     "dividends_paid": [
@@ -259,6 +259,7 @@ TAG_MAP_FLOW_USD: dict[str, list[tuple[str, str]]] = {
         ("ifrs-full", "DividendsPaidClassifiedAsFinancingActivities"),
         ("us-gaap", "DividendsCommonStockCash"),
         ("us-gaap", "DividendsCash"),
+        ("us-gaap", "DividendsCommonStock"),
     ],
     "buybacks": [
         ("us-gaap", "PaymentsForRepurchaseOfCommonStock"),
@@ -280,6 +281,15 @@ REIT_LEASE_TAGS = [
 # dividends when cash-flow statements only report combined PaymentsOfDividends / PaymentsOfOrdinaryDividends)
 COMMON_DIV_CASH_TAGS = [
     ("us-gaap", "DividendsCommonStockCash"),
+    ("us-gaap", "DividendsCommonStock"),
+]
+# Generic equity-statement dividend tag (only used as fallback when corroborated by per-share common DPS)
+GENERIC_DIV_TAGS = [
+    ("us-gaap", "Dividends"),
+]
+# Non-cash stock dividend tag (guards DividendsCommonStock against 100% stock distributions)
+STOCK_DIV_TAGS = [
+    ("us-gaap", "DividendsCommonStockStock"),
 ]
 PREFERRED_DIV_TAGS = [
     ("us-gaap", "PaymentsOfDividendsPreferredStockAndPreferenceStock"),

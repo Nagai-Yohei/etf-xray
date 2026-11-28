@@ -355,6 +355,9 @@ def rebuild_stock_metrics(conn: sqlite3.Connection) -> int:
                 if gap_days > 460:
                     price_is_stale = True
                     notes.append("Price-based ratios omitted (latest implied price predates latest financials)")
+                elif gap_days < -730:
+                    price_is_stale = True
+                    notes.append("Price-based ratios omitted (latest financials predate latest implied price by >2 years)")
             except ValueError:
                 pass
 
@@ -433,7 +436,8 @@ def rebuild_stock_metrics(conn: sqlite3.Connection) -> int:
             else None
         )
 
-        # Flag variable/special dividend histories (e.g. BRSL, PGR, ORI, CNA, CHRD) in data_notes
+        # Flag variable/special dividend histories (e.g. BRSL, PGR, ORI, CNA, CHRD, TLF, AD, PPC) in data_notes
+        flagged_special_yield = False
         if ttm_yield is not None and not is_one_time_capital_dist and len(ann_rows) >= 2:
             recent_dps = [
                 d
@@ -444,9 +448,10 @@ def rebuild_stock_metrics(conn: sqlite3.Connection) -> int:
             is_spike = (
                 ttm_yield > 0.12
                 and dps_ttm is not None
-                and prev_dps_val is not None
-                and prev_dps_val > 0
-                and dps_ttm > prev_dps_val * 2.5
+                and (
+                    (prev_dps_val is None or prev_dps_val <= 0)
+                    or dps_ttm > prev_dps_val * 2.5
+                )
             )
             has_drop = any(
                 recent_dps[j] < recent_dps[j - 1] * 0.85 for j in range(1, len(recent_dps))
@@ -463,9 +468,14 @@ def rebuild_stock_metrics(conn: sqlite3.Connection) -> int:
                 )
             )
             if is_spike or is_variable:
+                flagged_special_yield = True
                 notes.append(
                     "Variable/special dividend history — trailing yield may differ from regular quarterly rate"
                 )
+        if ttm_yield is not None and ttm_yield > 0.25 and not flagged_special_yield:
+            notes.append(
+                "Elevated trailing yield (>25%) — may reflect special/liquidating distributions or sharp price decline"
+            )
 
         eq_latest = (
             float(ttm["total_equity"])

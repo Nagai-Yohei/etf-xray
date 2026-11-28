@@ -32,6 +32,14 @@ from src.xbrl.tags import (
 )
 
 
+def _drop_zero_placeholders(records: list[FactRecord]) -> list[FactRecord]:
+    """Drop 0.0 placeholder records when another tag reports a non-zero value for the same (start, end)."""
+    nz_periods = {(r.start, r.end) for r in records if r.start and r.val != 0.0}
+    if not nz_periods:
+        return records
+    return [r for r in records if r.val != 0.0 or (r.start, r.end) not in nz_periods]
+
+
 def _find_latest_ytd_pair(
     records: list[FactRecord],
     latest_fy_start: str | None,
@@ -157,6 +165,8 @@ def extract_ttm_financials(
             nonzero = [r for r in recs if r.val != 0.0]
             if nonzero:
                 recs = nonzero
+        elif metric == "capex":
+            recs = _drop_zero_placeholders(recs)
         _, cur_v, prev_v = _find_latest_ytd_pair(
             recs,
             latest_fy_start,
@@ -169,6 +179,8 @@ def extract_ttm_financials(
         if abs_outflow:
             cur_v = abs(cur_v)
             prev_v = abs(prev_v)
+            if ann_val + cur_v - prev_v < 0:
+                return ann_val, False
         return ann_val + cur_v - prev_v, True
 
     def calc_ttm_ps(metric: str) -> float | None:
@@ -502,9 +514,11 @@ def extract_quarterly_financials(
     ytd_ocf = _select_best_ytd_by_end(
         _iter_tag_records(company_facts, TAG_MAP_FLOW_USD["operating_cf"], ("USD",), QUARTERLY_FORMS)
     )
-    ytd_capex = _select_best_ytd_by_end(
+    capex_recs_q = _drop_zero_placeholders(
         _iter_tag_records(company_facts, TAG_MAP_FLOW_USD["capex"], ("USD",), QUARTERLY_FORMS)
     )
+    ytd_capex = _select_best_ytd_by_end(capex_recs_q)
+    q_capex_standalone = _select_best_single_quarter(capex_recs_q)
 
     q_split_events = _refine_quarterly_split_events(company_facts, split_events)
 
@@ -628,8 +642,11 @@ def extract_quarterly_financials(
                     quarters[fy_end]["revenue"] = _derive_q4_rev(cur_q4_rev, q3_rev)
 
     # Compute standalone quarterly OCF/FCF by differencing ascending YTD entries sharing the same start date
-    def assign_quarterly_cf(ytd_map: dict[str, FactRecord], ann_field: str, abs_outflow: bool = False) -> dict[str, float]:
+    def assign_quarterly_cf(
+        ytd_map: dict[str, FactRecord], ann_field: str, abs_outflow: bool = False
+    ) -> tuple[dict[str, float], set[str]]:
         out: dict[str, float] = {}
+        neg_rejected: set[str] = set()
         # Store (end, start, val, tag, is_annual) grouped by fiscal-year start month
         by_start: dict[str, list[tuple[str, str, float, str | None, bool]]] = defaultdict(list)
         for rec in ytd_map.values():
@@ -673,21 +690,26 @@ def extract_quarterly_financials(
                     tags_compatible = is_ann or prev_tag is None or tag is None or tag == prev_tag
                     if 60 <= gap <= 125 and tags_compatible and prev_val is not None:
                         diff_val = cum_val - prev_val
-                        if not (abs_outflow and diff_val < 0):
+                        if abs_outflow and diff_val < 0:
+                            neg_rejected.add(end_str)
+                        else:
                             out[end_str] = diff_val
                 prev_val = cum_val
                 prev_end = d_e
                 prev_tag = tag
-        return out
+        return out, neg_rejected
 
-    q_ocf_map = assign_quarterly_cf(ytd_ocf, "operating_cf", abs_outflow=False)
-    q_capex_map = assign_quarterly_cf(ytd_capex, "capex", abs_outflow=True)
+    q_ocf_map, _ = assign_quarterly_cf(ytd_ocf, "operating_cf", abs_outflow=False)
+    q_capex_map, capex_neg_rejected = assign_quarterly_cf(ytd_capex, "capex", abs_outflow=True)
 
     for end, q in quarters.items():
         if end in q_ocf_map:
             q["operating_cf"] = q_ocf_map[end]
-            if end in q_capex_map:
-                q["fcf"] = q_ocf_map[end] - q_capex_map[end]
+            capex_q = q_capex_map.get(end)
+            if capex_q is None and end not in capex_neg_rejected and end in q_capex_standalone:
+                capex_q = abs(q_capex_standalone[end].val)
+            if capex_q is not None:
+                q["fcf"] = q_ocf_map[end] - capex_q
 
     # Deduplicate entries separated by < 50 days and return the latest max_quarters quarters
     deduped: list[dict[str, Any]] = []

@@ -27,9 +27,11 @@ from src.xbrl.tags import (
     BANK_NII_TAGS,
     BANK_NONINT_TAGS,
     COMMON_DIV_CASH_TAGS,
+    GENERIC_DIV_TAGS,
     PREFERRED_DIV_TAGS,
     QUARTERLY_FORMS,
     REIT_LEASE_TAGS,
+    STOCK_DIV_TAGS,
     TAG_MAP_FLOW_PER_SHARE,
     TAG_MAP_FLOW_SHARES,
     TAG_MAP_FLOW_USD,
@@ -231,6 +233,24 @@ def _validate_annual_dps(
         ):
             # Single-quarter DPS (~1/4 of annual implied) mis-tagged as annual
             dps_d_adj = None
+        elif (
+            dps_d_adj > 0.0
+            and dps_d_adj < 0.05
+            and est_dps is not None
+            and est_dps >= 0.15
+            and 0.005 <= (dps_d_adj / est_dps) <= 0.02
+        ):
+            # 1/100x cents-as-dollars XBRL unit error (e.g. XYL 2013-2014: $0.0047 vs $0.4676)
+            dps_d_adj = None
+        elif (
+            dps_d_adj >= 3.0
+            and dps_p_adj is None
+            and est_dps is not None
+            and 0.001 < est_dps < 0.10
+            and (dps_d_adj / est_dps) > 100.0
+        ):
+            # Preferred-stock per-share dividend leaked into common DPS (e.g. QUBT $10.08, MSGK $7.00)
+            dps_d_adj = None
 
     return dps_d_adj, dps_p_adj
 
@@ -275,13 +295,18 @@ def _strip_preferred_dividend(
 
     Prevents preferred payouts from inflating common-stock dividend yields, payout ratios,
     and total return (e.g. AGM, BA, COHR, OXY, BAC, GS, SCHW) while guarding against
-    double-subtraction when the cash-flow tag is already common-only.
+    double-subtraction or false zeroing when preferred tags exceed cash dividends.
     """
     if (
         div_rec is None
         or div_paid_val is None
         or div_paid_val <= 0
-        or div_rec.tag not in ("us-gaap:PaymentsOfDividends", "us-gaap:PaymentsOfOrdinaryDividends")
+        or div_rec.tag
+        not in (
+            "us-gaap:PaymentsOfDividends",
+            "us-gaap:PaymentsOfOrdinaryDividends",
+            "us-gaap:Dividends",
+        )
         or pref_div_rec is None
     ):
         return div_paid_val
@@ -290,26 +315,44 @@ def _strip_preferred_dividend(
     if pv <= 0:
         return div_paid_val
 
-    # 1. Prefer explicit common-only equity-statement cash dividend when (common + preferred) ~= combined CF total
-    if common_div_rec is not None:
-        ceq = abs(common_div_rec.val)
-        if ceq > 0 and ceq < div_paid_val * 0.98 and 0.65 * div_paid_val <= (ceq + pv) <= 1.35 * div_paid_val:
-            return ceq
-
-    # 2. Otherwise subtract preferred dividends only when corroborated (prevents double-subtraction):
-    #    (a) DPS * shares is closer to (total - preferred) than to total (e.g. GS, VCTR, UMBF)
-    #    (b) No per-share common DPS is reported and total <= 1.15 * preferred (100% preferred, e.g. BA, COHR)
     ref_dps = (
         dps_d_adj
         if (dps_d_adj is not None and dps_d_adj > 0)
         else (dps_p_adj if (dps_p_adj is not None and dps_p_adj > 0) else None)
     )
     ref_sh = max(sh_dil_adj or 0.0, sh_out_adj or 0.0)
-    if ref_dps is not None and ref_sh > 0:
-        est_common = ref_dps * ref_sh
-        net_val = max(0.0, div_paid_val - pv)
-        if abs(net_val - est_common) < abs(div_paid_val - est_common) and pv >= div_paid_val * 0.03:
+    est_common = (ref_dps * ref_sh) if (ref_dps is not None and ref_sh > 0) else None
+
+    # 1. Prefer explicit common-only equity-statement dividend when:
+    #    (a) (common + preferred) ~= combined CF total, OR
+    #    (b) preferred >= combined CF (e.g. AHT 2012, NBR 2020, ZION 2009-2010) and DPS*shares corroborates common
+    if common_div_rec is not None:
+        ceq = abs(common_div_rec.val)
+        if ceq > 0 and ceq < div_paid_val * 0.98 and 0.65 * div_paid_val <= (ceq + pv) <= 1.35 * div_paid_val:
+            return ceq
+        if (
+            ceq > 0
+            and pv >= div_paid_val * 0.95
+            and est_common is not None
+            and 0.35 * est_common <= ceq <= 2.2 * est_common
+        ):
+            return ceq
+
+    # 2. Otherwise subtract preferred dividends only when corroborated (prevents double-subtraction):
+    #    (a) DPS * shares is closer to (total - preferred) than to total (e.g. GS, VCTR, UMBF),
+    #        strictly requiring positive net_val so non-cash preferred charges never clamp common dividends to 0.0
+    #    (b) No per-share common DPS is reported and total <= 1.15 * preferred (100% preferred, e.g. BA, COHR)
+    if est_common is not None:
+        net_val = div_paid_val - pv
+        if net_val > 0 and abs(net_val - est_common) < abs(div_paid_val - est_common) and pv >= div_paid_val * 0.03:
             return net_val
+        # If cash preferred tag equals combined CF total and no common equity tag exists, omit rather than emit 0.0
+        if (
+            net_val <= 0
+            and pref_div_rec.tag != "us-gaap:PreferredStockDividendsIncomeStatementImpact"
+            and div_paid_val <= pv * 1.15
+        ):
+            return None
     elif ref_dps is None and div_paid_val <= pv * 1.15:
         return None
 
@@ -367,6 +410,25 @@ def extract_annual_financials(
         for m, recs in flow_ps_raw.items()
     }
     flow_sh = {m: _select_best_annual_flow(recs) for m, recs in flow_sh_raw.items()}
+
+    # Replace placeholder 0.0 CapEx tags with the highest-priority non-zero annual tag (e.g. LNTH FY2025)
+    capex_by_end_tag: dict[tuple[str, str], FactRecord] = {}
+    for rec in flow_usd_raw["capex"]:
+        if not _is_annual_flow(rec):
+            continue
+        k = (rec.end, rec.tag)
+        prev_r = capex_by_end_tag.get(k)
+        if prev_r is None or _rec_recency_key(rec) > _rec_recency_key(prev_r):
+            capex_by_end_tag[k] = rec
+    for fe, chosen_r in list(flow_usd["capex"].items()):
+        if chosen_r.val == 0.0:
+            nz_alts = [
+                rec
+                for (r_fe, _r_tag), rec in capex_by_end_tag.items()
+                if r_fe == fe and abs(rec.val) > 0
+            ]
+            if nz_alts:
+                flow_usd["capex"][fe] = min(nz_alts, key=lambda r: r.priority)
 
     _normalize_annual_revenue(company_facts, flow_usd_raw, flow_usd)
 
@@ -460,9 +522,23 @@ def extract_annual_financials(
     common_div_eq_map = _select_best_annual_flow(
         _iter_tag_records(company_facts, COMMON_DIV_CASH_TAGS, ("USD",), ANNUAL_FORMS)
     )
+    generic_div_map = _select_best_annual_flow(
+        _iter_tag_records(company_facts, GENERIC_DIV_TAGS, ("USD",), ANNUAL_FORMS)
+    )
+    stock_div_map = _select_best_annual_flow(
+        _iter_tag_records(company_facts, STOCK_DIV_TAGS, ("USD",), ANNUAL_FORMS)
+    )
     pref_div_map = _select_best_annual_flow(
         _iter_tag_records(company_facts, PREFERRED_DIV_TAGS, ("USD",), ANNUAL_FORMS)
     )
+    div_by_end_tag: dict[tuple[str, str], FactRecord] = {}
+    for rec in flow_usd_raw["dividends_paid"]:
+        if not _is_annual_flow(rec):
+            continue
+        k = (rec.end, rec.tag)
+        prev_r = div_by_end_tag.get(k)
+        if prev_r is None or _rec_recency_key(rec) > _rec_recency_key(prev_r):
+            div_by_end_tag[k] = rec
 
     # 4. Assemble annual rows and apply split adjustments
     rows: list[dict[str, Any]] = []
@@ -553,6 +629,24 @@ def extract_annual_financials(
         capex_val = abs(capex_rec.val) if capex_rec is not None else None
         ocf_val = ocf_rec.val if ocf_rec is not None else None
         fcf_val = (ocf_val - capex_val) if (ocf_val is not None and capex_val is not None) else None
+
+        has_pos_dps = (dps_d_adj is not None and dps_d_adj > 0) or (dps_p_adj is not None and dps_p_adj > 0)
+        # Replace placeholder 0.0 dividend tags with the highest-priority non-zero annual tag when DPS > 0
+        # (e.g. ACIC 2025 PaymentsOfDividends=0.0 vs DividendsCommonStockCash=$36.57M)
+        if div_rec is not None and div_rec.val == 0.0 and has_pos_dps:
+            nz_alts = [
+                rec
+                for (r_fe, _r_tag), rec in div_by_end_tag.items()
+                if r_fe == fy_end and abs(rec.val) > 0
+            ]
+            if nz_alts:
+                div_rec = min(nz_alts, key=lambda r: r.priority)
+        # Guard DividendsCommonStock against 100% non-cash stock distributions
+        if div_rec is not None and div_rec.tag == "us-gaap:DividendsCommonStock":
+            sdiv_r = stock_div_map.get(fy_end)
+            if sdiv_r is not None and abs(div_rec.val) > 0 and abs(sdiv_r.val) >= abs(div_rec.val) * 0.90:
+                div_rec = None
+
         div_paid_val = abs(div_rec.val) if div_rec is not None else None
         div_paid_val = _strip_preferred_dividend(
             div_rec=div_rec,
@@ -564,10 +658,26 @@ def extract_annual_financials(
             sh_dil_adj=sh_dil_adj,
             sh_out_adj=sh_out_adj,
         )
+        # Corroborated fallback to generic equity-statement us-gaap:Dividends (e.g. AAMI, ARES, CODI, CALM)
+        if (div_paid_val is None or div_paid_val == 0.0) and has_pos_dps:
+            gdiv_rec = generic_div_map.get(fy_end)
+            if gdiv_rec is not None and abs(gdiv_rec.val) > 0:
+                gdiv_val = _strip_preferred_dividend(
+                    div_rec=gdiv_rec,
+                    div_paid_val=abs(gdiv_rec.val),
+                    common_div_rec=common_div_eq_map.get(fy_end),
+                    pref_div_rec=pref_div_map.get(fy_end),
+                    dps_d_adj=dps_d_adj,
+                    dps_p_adj=dps_p_adj,
+                    sh_dil_adj=sh_dil_adj,
+                    sh_out_adj=sh_out_adj,
+                )
+                if gdiv_val is not None and gdiv_val > 0:
+                    div_paid_val = gdiv_val
         if (
-            div_paid_val is None
+            (div_paid_val is None or div_paid_val == 0.0)
             and fy_start is not None
-            and ((dps_d_adj is not None and dps_d_adj > 0) or (dps_p_adj is not None and dps_p_adj > 0))
+            and has_pos_dps
         ):
             # Sum non-overlapping quarterly PaymentsOfDividends within [fy_start, fy_end] (e.g. AAPL FY2012)
             d_fys = _parse_date(fy_start)
@@ -594,7 +704,7 @@ def extract_annual_financials(
                         and ref_sh > 0
                         and cand_sum < 0.50 * ref_dps * ref_sh
                     ):
-                        div_paid_val = None
+                        pass
                     else:
                         div_paid_val = cand_sum
         buyback_val = abs(buyback_rec.val) if buyback_rec is not None else None
@@ -683,6 +793,23 @@ def extract_annual_financials(
             for r in rows:
                 if r[field] is not None and r[field] > 0:
                     r[field] = _fix_share_scale(r[field], med)
+
+    # Cross-year 1,000x unit-scale correction for isolated dividends_paid errors (e.g. OLED FY2021)
+    pos_divs = [r["dividends_paid"] for r in rows if r["dividends_paid"] is not None and r["dividends_paid"] > 0]
+    if len(pos_divs) >= 3:
+        med_div = statistics.median(pos_divs)
+        for r in rows:
+            dp = r["dividends_paid"]
+            ref_dps = (
+                r["dps_declared"]
+                if (r["dps_declared"] is not None and r["dps_declared"] > 0)
+                else (r["dps_paid"] if (r["dps_paid"] is not None and r["dps_paid"] > 0) else None)
+            )
+            ref_sh = max(r["shares_diluted"] or 0.0, r["shares_outstanding"] or 0.0)
+            if dp is not None and dp > 0 and ref_dps is not None and ref_sh > 0:
+                est_tot = ref_dps * ref_sh
+                if 800.0 <= (est_tot / dp) <= 1250.0 and med_div > dp * 100.0:
+                    r["dividends_paid"] = dp * 1000.0
 
     _clear_stale_special_dps(rows)
 

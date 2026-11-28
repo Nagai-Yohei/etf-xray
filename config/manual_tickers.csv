@@ -3828,3 +3828,22 @@ PHI Inc. Voting Shares,,PHII,PHI Inc voting shares
 PHI Inc. (Voting Shares),,PHII,PHI Inc voting shares
 PHI Inc. ORD,,PHII,PHI Inc voting shares
 Tsakos Energy Navigation Ltd.,,TNP,Traded under TNP until 2024 (avoid Tenneco Inc TEN collision)
+Aspentech Corp,045327103,AZPN,Pre-Emerson merger Aspen Technology CUSIP (stitch with AZPN)
+Rocket Lab USA Inc,773122106,RKLB,Pre-2025 holding-company reorg CUSIP (stitch with RKLB)
+Quidel Corp,74838J101,QDEL,Pre-Ortho Clinical merger CUSIP (stitch with QDEL)
+Healthcare Trust of America Inc,42225P501,HTA,Merged with Healthcare Realty Trust in 2022
+Arcadium Lithium PLC,G0508H110,ALTM,Acquired by Rio Tinto in 2025
+Luminar Technologies Inc,550424105,LAZRQ,Pre-reverse-split Luminar CUSIP (stitch with LAZRQ)
+LivePerson Inc,538146101,LPSN,Pre-reverse-split LivePerson CUSIP (stitch with LPSN)
+R1 RCM Inc,749397105,RCM,Pre-Cloudmed merger R1 RCM CUSIP (stitch with RCM)
+ChemoCentryx Inc,16383L106,CCXI,Acquired by Amgen in 2022
+SVMK Inc,78489X103,SVMK,SurveyMonkey parent later renamed Momentive Global
+CONSOL Energy Inc,20854L108,CNR,Pre-Arch Resources merger CONSOL Energy CUSIP (stitch with CNR)
+Ortho Clinical Diagnostics Holdings PLC,G6829J107,OCDX,Merged with Quidel into QuidelOrtho in 2022
+Pluralsight Inc,72941B106,PS.OLD,Acquired by Vista Equity in 2021 (stitch with PS.OLD)
+Avadel Pharmaceuticals PLC,G29687103,AVDL,Pre-acquisition Avadel Pharmaceuticals CUSIP
+DICE Therapeutics Inc,23345J104,DICE,Acquired by Eli Lilly in 2023
+Cano Health Inc,13781Y103,CANOQ,Pre-bankruptcy Cano Health CUSIP (stitch with CANOQ)
+Luminex Corp,55027E102,LMNX,Acquired by DiaSorin in 2021
+Instructure Inc.,45781U103,INST,Pre-Thoma Bravo LBO Instructure CUSIP (stitch with INST)
+Glimpse Group Inc/The,37892C106,VRAR,Active micro-cap holding missing OpenFIGI CUSIP mapping

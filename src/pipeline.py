@@ -533,7 +533,9 @@ def main() -> int:
                 print(f"[1/4] Fetching filings for {etf_id}...")
                 filings = fetch_etf_filings(client, cfg)
                 print(f"  {etf_id}: {len(filings)} quarters ({filings[0].as_of} .. {filings[-1].as_of})")
-                resolved_by_as_of, catalog = resolve_all_filings(client, filings)
+                resolved_by_as_of, catalog = resolve_all_filings(
+                    client, filings, offline_only=args.offline
+                )
                 unresolved = [s for s in catalog.values() if not s["ticker"]]
                 print(
                     f"  {etf_id}: {len(catalog)} unique securities "

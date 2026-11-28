@@ -695,8 +695,233 @@ class TestDividendValidation(unittest.TestCase):
         rows_ok, _ = extract_annual_financials(cf_already_common)
         self.assertEqual(rows_ok[0]["dividends_paid"], 4_446_000_000.0)
 
+    def test_zero_placeholder_and_preferred_overflow_never_zero_common_dividends(self) -> None:
+        """Placeholder 0.0 tags, non-cash preferred charges, and corroborated Dividends fallbacks."""
+        # Case A: ACIC-style placeholder 0.0 PaymentsOfDividends overridden by DividendsCommonStockCash
+        cf_zero = _make_facts(
+            {
+                "Revenues": {"USD": [_dur("2025-01-01", "2025-12-31", 500_000_000, "2026-02-20")]},
+                "NetIncomeLoss": {"USD": [_dur("2025-01-01", "2025-12-31", 80_000_000, "2026-02-20")]},
+                "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                    "shares": [_dur("2025-01-01", "2025-12-31", 50_000_000, "2026-02-20")]
+                },
+                "CommonStockDividendsPerShareDeclared": {
+                    "USD/shares": [_dur("2025-01-01", "2025-12-31", 0.75, "2026-02-20")]
+                },
+                "PaymentsOfDividends": {"USD": [_dur("2025-01-01", "2025-12-31", 0.0, "2026-02-20")]},
+                "DividendsCommonStockCash": {
+                    "USD": [_dur("2025-01-01", "2025-12-31", 36_500_000, "2026-02-20")]
+                },
+            }
+        )
+        rows_zero, _ = extract_annual_financials(cf_zero)
+        self.assertEqual(rows_zero[0]["dividends_paid"], 36_500_000.0)
+
+        # Case B: ZION/NBR-style preferred >= PaymentsOfDividends recovers DividendsCommonStock instead of 0.0
+        cf_pref_over = _make_facts(
+            {
+                "Revenues": {"USD": [_dur("2020-01-01", "2020-12-31", 1_000_000_000, "2021-02-20")]},
+                "NetIncomeLoss": {"USD": [_dur("2020-01-01", "2020-12-31", 100_000_000, "2021-02-20")]},
+                "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                    "shares": [_dur("2020-01-01", "2020-12-31", 10_000_000, "2021-02-20")]
+                },
+                "CommonStockDividendsPerShareDeclared": {
+                    "USD/shares": [_dur("2020-01-01", "2020-12-31", 0.50, "2021-02-20")]
+                },
+                "PaymentsOfDividends": {"USD": [_dur("2020-01-01", "2020-12-31", 22_500_000, "2021-02-20")]},
+                "PaymentsOfDividendsPreferredStockAndPreferenceStock": {
+                    "USD": [_dur("2020-01-01", "2020-12-31", 22_500_000, "2021-02-20")]
+                },
+                "DividendsCommonStock": {
+                    "USD": [_dur("2020-01-01", "2020-12-31", 4_800_000, "2021-02-20")]
+                },
+            }
+        )
+        rows_po, _ = extract_annual_financials(cf_pref_over)
+        self.assertEqual(rows_po[0]["dividends_paid"], 4_800_000.0)
+
+        # Case C: MS 2011-style non-cash PreferredStockDividendsIncomeStatementImpact > cash dividends
+        cf_ms = _make_facts(
+            {
+                "Revenues": {"USD": [_dur("2011-01-01", "2011-12-31", 32_000_000_000, "2012-02-25")]},
+                "NetIncomeLoss": {"USD": [_dur("2011-01-01", "2011-12-31", 4_100_000_000, "2012-02-25")]},
+                "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                    "shares": [_dur("2011-01-01", "2011-12-31", 1_900_000_000, "2012-02-25")]
+                },
+                "CommonStockDividendsPerShareDeclared": {
+                    "USD/shares": [_dur("2011-01-01", "2011-12-31", 0.20, "2012-02-25")]
+                },
+                "PaymentsOfDividends": {"USD": [_dur("2011-01-01", "2011-12-31", 834_000_000, "2012-02-25")]},
+                "PreferredStockDividendsIncomeStatementImpact": {
+                    "USD": [_dur("2011-01-01", "2011-12-31", 2_043_000_000, "2012-02-25")]
+                },
+            }
+        )
+        rows_ms, _ = extract_annual_financials(cf_ms)
+        self.assertEqual(rows_ms[0]["dividends_paid"], 834_000_000.0)
+
+        # Case D: Generic us-gaap:Dividends used when DPS > 0 (AAMI), ignored when DPS absent (LPTH/LBTYA)
+        cf_gen_ok = _make_facts(
+            {
+                "Revenues": {"USD": [_dur("2019-01-01", "2019-12-31", 900_000_000, "2020-02-25")]},
+                "NetIncomeLoss": {"USD": [_dur("2019-01-01", "2019-12-31", 150_000_000, "2020-02-25")]},
+                "CommonStockDividendsPerShareDeclared": {
+                    "USD/shares": [_dur("2019-01-01", "2019-12-31", 0.40, "2020-02-25")]
+                },
+                "Dividends": {"USD": [_dur("2019-01-01", "2019-12-31", 35_900_000, "2020-02-25")]},
+            }
+        )
+        rows_gok, _ = extract_annual_financials(cf_gen_ok)
+        self.assertEqual(rows_gok[0]["dividends_paid"], 35_900_000.0)
+
+        cf_gen_skip = _make_facts(
+            {
+                "Revenues": {"USD": [_dur("2025-01-01", "2025-12-31", 50_000_000, "2026-02-25")]},
+                "NetIncomeLoss": {"USD": [_dur("2025-01-01", "2025-12-31", -5_000_000, "2026-02-25")]},
+                "Dividends": {"USD": [_dur("2025-01-01", "2025-12-31", 1_100_000, "2026-02-25")]},
+            }
+        )
+        rows_gskip, _ = extract_annual_financials(cf_gen_skip)
+        self.assertIsNone(rows_gskip[0]["dividends_paid"])
+
+    def test_dps_declared_rejects_cents_scale_and_preferred_leaks_and_fixes_1000x_div_paid(self) -> None:
+        """XYL 1/100x cents typo, QUBT/MSGK preferred per-share leak, and OLED 1,000x cash typo."""
+        # XYL-style 1/100x cents-as-dollars dps_declared
+        cf_xyl = _make_facts(
+            {
+                "Revenues": {"USD": [_dur("2014-01-01", "2014-12-31", 3_900_000_000, "2015-02-25")]},
+                "NetIncomeLoss": {"USD": [_dur("2014-01-01", "2014-12-31", 337_000_000, "2015-02-25")]},
+                "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                    "shares": [_dur("2014-01-01", "2014-12-31", 184_000_000, "2015-02-25")]
+                },
+                "PaymentsOfDividendsCommonStock": {
+                    "USD": [_dur("2014-01-01", "2014-12-31", 94_000_000, "2015-02-25")]
+                },
+                "CommonStockDividendsPerShareDeclared": {
+                    "USD/shares": [_dur("2014-01-01", "2014-12-31", 0.0051, "2015-02-25")]
+                },
+            }
+        )
+        rows_xyl, _ = extract_annual_financials(cf_xyl)
+        self.assertIsNone(rows_xyl[0]["dps_declared"])
+
+        # QUBT/MSGK-style preferred per-share dividend leaked into CommonStockDividendsPerShareDeclared
+        cf_qubt = _make_facts(
+            {
+                "Revenues": {"USD": [_dur("2023-01-01", "2023-12-31", 500_000, "2024-03-20")]},
+                "NetIncomeLoss": {"USD": [_dur("2023-01-01", "2023-12-31", -30_000_000, "2024-03-20")]},
+                "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                    "shares": [_dur("2023-01-01", "2023-12-31", 75_000_000, "2024-03-20")]
+                },
+                "PaymentsOfDividends": {
+                    "USD": [_dur("2023-01-01", "2023-12-31", 865_000, "2024-03-20")]
+                },
+                "CommonStockDividendsPerShareDeclared": {
+                    "USD/shares": [_dur("2023-01-01", "2023-12-31", 10.0777, "2024-03-20")]
+                },
+            }
+        )
+        rows_qubt, _ = extract_annual_financials(cf_qubt)
+        self.assertIsNone(rows_qubt[0]["dps_declared"])
+
+        # OLED-style 1,000x unit error in dividends_paid (filed in thousands)
+        cf_oled = _make_facts(
+            {
+                "Revenues": {
+                    "USD": [
+                        _dur("2020-01-01", "2020-12-31", 428_000_000, "2021-02-20"),
+                        _dur("2021-01-01", "2021-12-31", 553_000_000, "2022-02-20"),
+                        _dur("2022-01-01", "2022-12-31", 616_000_000, "2023-02-20"),
+                    ]
+                },
+                "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                    "shares": [
+                        _dur("2020-01-01", "2020-12-31", 47_500_000, "2021-02-20"),
+                        _dur("2021-01-01", "2021-12-31", 47_700_000, "2022-02-20"),
+                        _dur("2022-01-01", "2022-12-31", 47_500_000, "2023-02-20"),
+                    ]
+                },
+                "PaymentsOfDividendsCommonStock": {
+                    "USD": [
+                        _dur("2020-01-01", "2020-12-31", 28_400_000, "2021-02-20"),
+                        _dur("2021-01-01", "2021-12-31", 37_900, "2022-02-20"),
+                        _dur("2022-01-01", "2022-12-31", 57_000_000, "2023-02-20"),
+                    ]
+                },
+                "CommonStockDividendsPerShareDeclared": {
+                    "USD/shares": [
+                        _dur("2020-01-01", "2020-12-31", 0.60, "2021-02-20"),
+                        _dur("2021-01-01", "2021-12-31", 0.80, "2022-02-20"),
+                        _dur("2022-01-01", "2022-12-31", 1.20, "2023-02-20"),
+                    ]
+                },
+            }
+        )
+        rows_oled, _ = extract_annual_financials(cf_oled)
+        by_end = {r["fy_end"]: r for r in rows_oled}
+        self.assertEqual(by_end["2021-12-31"]["dividends_paid"], 37_900_000.0)
+        self.assertEqual(by_end["2021-12-31"]["dps_declared"], 0.80)
+
 
 class TestBalanceSheetAndEntities(unittest.TestCase):
+    def test_capex_priority_zero_placeholder_and_standalone_quarterly_fallback(self) -> None:
+        """DAL/LNTH-style: Segment CapEx outranks Other*, 0.0 placeholders dropped, standalone Q2 CapEx reconciles TTM."""
+        cf = _make_facts(
+            {
+                "Revenues": {
+                    "USD": [
+                        _dur("2025-01-01", "2025-12-31", 10_000_000_000, "2026-02-15"),
+                        _dur("2025-01-01", "2025-09-30", 7_500_000_000, "2025-10-15", "10-Q"),
+                        _dur("2026-01-01", "2026-03-31", 2_500_000_000, "2026-04-15", "10-Q"),
+                        _dur("2026-04-01", "2026-06-30", 2_600_000_000, "2026-07-15", "10-Q"),
+                        _dur("2026-07-01", "2026-09-30", 2_700_000_000, "2026-10-15", "10-Q"),
+                        _dur("2026-01-01", "2026-09-30", 7_800_000_000, "2026-10-15", "10-Q"),
+                    ]
+                },
+                "NetCashProvidedByUsedInOperatingActivities": {
+                    "USD": [
+                        _dur("2025-01-01", "2025-12-31", 2_000_000_000, "2026-02-15"),
+                        _dur("2025-01-01", "2025-09-30", 1_500_000_000, "2025-10-15", "10-Q"),
+                        _dur("2026-01-01", "2026-03-31", 500_000_000, "2026-04-15", "10-Q"),
+                        _dur("2026-01-01", "2026-06-30", 1_100_000_000, "2026-07-15", "10-Q"),
+                        _dur("2026-01-01", "2026-09-30", 1_700_000_000, "2026-10-15", "10-Q"),
+                    ]
+                },
+                "PaymentsToAcquireProductiveAssets": {
+                    "USD": [
+                        _dur("2025-01-01", "2025-12-31", 1_000_000_000, "2026-02-15"),
+                        _dur("2026-01-01", "2026-03-31", 250_000_000, "2026-04-15", "10-Q"),
+                    ]
+                },
+                "PaymentsToAcquireOtherProductiveAssets": {
+                    "USD": [
+                        _dur("2025-01-01", "2025-09-30", 0.0, "2025-10-15", "10-Q"),
+                        _dur("2026-01-01", "2026-06-30", 80_000_000, "2026-07-15", "10-Q"),
+                        _dur("2026-01-01", "2026-09-30", 120_000_000, "2026-10-15", "10-Q"),
+                    ]
+                },
+                "SegmentExpenditureAdditionToLongLivedAssets": {
+                    "USD": [
+                        _dur("2025-01-01", "2025-09-30", 750_000_000, "2026-10-15", "10-Q"),
+                        _dur("2026-01-01", "2026-06-30", 550_000_000, "2026-07-15", "10-Q"),
+                        _dur("2026-04-01", "2026-06-30", 300_000_000, "2026-07-15", "10-Q"),
+                        _dur("2026-01-01", "2026-09-30", 850_000_000, "2026-10-15", "10-Q"),
+                        _dur("2026-07-01", "2026-09-30", 300_000_000, "2026-10-15", "10-Q"),
+                    ]
+                },
+            }
+        )
+        annual_rows, splits = extract_annual_financials(cf)
+        ttm = extract_ttm_financials(cf, annual_rows)
+        qs = extract_quarterly_financials(cf, annual_rows, splits)
+        by_end = {q["period_end"]: q for q in qs}
+        # Q4 2025: (2000-1500) - (1000-750) = 250; Q1 2026: 500-250=250; Q2 2026: 600-300=300; Q3 2026: 600-300=300
+        self.assertEqual(by_end["2025-12-31"]["fcf"], 250_000_000.0)
+        self.assertEqual(by_end["2026-03-31"]["fcf"], 250_000_000.0)
+        self.assertEqual(by_end["2026-06-30"]["fcf"], 300_000_000.0)
+        self.assertEqual(by_end["2026-09-30"]["fcf"], 300_000_000.0)
+        self.assertEqual(ttm["fcf_ttm"], 1_100_000_000.0)
+        self.assertEqual(sum(q["fcf"] for q in qs[-4:]), ttm["fcf_ttm"])
     def test_q4_derived_revenue_rejected_when_q3_ytd_too_small(self) -> None:
         """CBSH/SFNC-style: Q4 = Annual - Q3 YTD is rejected when Q3 YTD <= 0 or < 30% of annual."""
         cf = _make_facts(
